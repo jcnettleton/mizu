@@ -15,7 +15,7 @@ use crate::sim::{
     DEFAULT_UNIT_RADIUS, GravityDirection, MAX_GRAVITY_STRENGTH, MAX_SPAWN_AMOUNT, MAX_UNIT_RADIUS,
     MIN_GRAVITY_STRENGTH, MIN_SPAWN_AMOUNT, MIN_UNIT_RADIUS, MotionMode, ParticleColorRamp,
     ParticleGradientMode, SimState, SpatialGrid, Unit, grid_cell_size, particle_color,
-    particle_color_with, spawn_units, spawn_units_at,
+    spawn_units, spawn_units_at,
 };
 use crate::water::{
     ArenaBackground, OffscreenCamera, UnitAssets, WaterMaterial, WaterPalette, WaterParams,
@@ -1899,7 +1899,7 @@ pub fn handle_input(
         }
     }
 
-    if colors_dirty && !state.water_mode {
+    if colors_dirty && state.uses_standard_particle_colors() {
         for (_, unit, _, mut sprite, _) in &mut units {
             sprite.color = particle_color(unit.pos, unit.vel, unit.base_hue, &state);
         }
@@ -2094,7 +2094,7 @@ pub fn handle_input(
             sprite.custom_size = Some(size);
             if water {
                 sprite.color = Color::WHITE;
-            } else {
+            } else if state.uses_standard_particle_colors() {
                 sprite.color = particle_color(unit.pos, unit.vel, unit.base_hue, &state);
             }
             *layers = layer.clone();
@@ -2163,10 +2163,7 @@ pub fn handle_input(
     if keys.just_pressed(KeyCode::KeyR) {
         let radius = state.unit_radius;
         let shape = state.container_shape;
-        let water_mode = state.water_mode;
-        let gradient_mode = state.gradient_mode;
-        let gradient_reversed = state.gradient_reversed;
-        let color_ramp = state.color_ramp;
+        let update_colors = state.uses_standard_particle_colors();
         for (_, mut unit, mut transform, mut sprite, _) in &mut units {
             let pos = shape.random_point(&mut state, radius);
             let angle = state.next_f32() * TAU;
@@ -2175,15 +2172,8 @@ pub fn handle_input(
             unit.vel = Vec2::new(angle.cos() * speed, angle.sin() * speed);
             transform.translation.x = pos.x;
             transform.translation.y = pos.y;
-            if !water_mode {
-                sprite.color = particle_color_with(
-                    unit.pos,
-                    unit.vel,
-                    unit.base_hue,
-                    gradient_mode,
-                    gradient_reversed,
-                    color_ramp,
-                );
+            if update_colors {
+                sprite.color = particle_color(unit.pos, unit.vel, unit.base_hue, &state);
             }
         }
     }

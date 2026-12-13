@@ -15,7 +15,7 @@ use music::MusicPlugin;
 use pixelation::Pixelation;
 use sim::{
     ARENA_HALF_H, ARENA_HALF_W, DEFAULT_UNIT_RADIUS, SimState, SpatialGrid, grid_cell_size,
-    step_simulation,
+    step_simulation, update_density_colors,
 };
 use ui::{UiState, handle_input, setup_ui, update_hud};
 use water::{WaterMaterial, setup_scene, update_water_time};
@@ -47,7 +47,8 @@ fn main() -> AppExit {
         .add_systems(Startup, (setup_scene, setup_ui))
         .add_systems(
             Update,
-            (handle_input, update_water_time, update_hud).chain(),
+            (handle_input, update_density_colors, update_water_time, update_hud)
+                .chain(),
         )
         .add_systems(FixedUpdate, step_simulation);
 

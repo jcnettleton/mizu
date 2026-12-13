@@ -238,17 +238,19 @@ pub enum ParticleGradientMode {
     #[default]
     Speed,
     Height,
+    Density,
     Radial,
     Flow,
 }
 
 impl ParticleGradientMode {
-    pub const ALL: [Self; 4] = [Self::Speed, Self::Height, Self::Radial, Self::Flow];
+    pub const ALL: [Self; 5] = [Self::Speed, Self::Height, Self::Density, Self::Radial, Self::Flow];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Speed => "Speed",
             Self::Height => "Height",
+            Self::Density => "Density",
             Self::Radial => "Radial",
             Self::Flow => "Flow",
         }
@@ -455,21 +457,18 @@ impl SimState {
             Vec2::splat(self.unit_radius * 2.0)
         }
     }
+
+    pub fn uses_standard_particle_colors(&self) -> bool {
+        !self.water_mode && self.gradient_mode != ParticleGradientMode::Density
+    }
 }
 
 #[inline]
-pub fn particle_color_with(
-    pos: Vec2,
-    vel: Vec2,
-    base_hue: f32,
-    gradient_mode: ParticleGradientMode,
-    gradient_reversed: bool,
-    color_ramp: ParticleColorRamp,
-) -> Color {
-    let mut t = match gradient_mode {
+pub fn particle_color(pos: Vec2, vel: Vec2, base_hue: f32, state: &SimState) -> Color {
+    let t = match state.gradient_mode {
         ParticleGradientMode::Speed => {
             let max_speed = if matches!(
-                color_ramp,
+                state.color_ramp,
                 ParticleColorRamp::Rainbow
                     | ParticleColorRamp::Pastel
                     | ParticleColorRamp::Iridescent
@@ -483,37 +482,28 @@ pub fn particle_color_with(
         ParticleGradientMode::Height => {
             ((pos.y + ARENA_HALF_H) / (2.0 * ARENA_HALF_H)).clamp(0.0, 1.0)
         }
+        // Density colors are computed together in update_density_colors.
+        ParticleGradientMode::Density => 0.0,
         ParticleGradientMode::Radial => {
             let max_r = ARENA_HALF_W.hypot(ARENA_HALF_H) * 0.85;
             (pos.length() / max_r).clamp(0.0, 1.0)
         }
         ParticleGradientMode::Flow => (vel.y.atan2(vel.x) / TAU + 0.5).clamp(0.0, 1.0),
     };
+    color_for_gradient(t, base_hue, state)
+}
 
-    if gradient_reversed {
-        t = 1.0 - t;
-    }
-
-    match color_ramp {
+#[inline]
+fn color_for_gradient(t: f32, base_hue: f32, state: &SimState) -> Color {
+    let t = if state.gradient_reversed { 1.0 - t } else { t };
+    match state.color_ramp {
         ParticleColorRamp::Rainbow => Color::hsl(base_hue, 0.85, 0.48 + t * 0.25),
         ParticleColorRamp::Pastel => Color::hsl(base_hue, 0.65, 0.66 + t * 0.18),
         ParticleColorRamp::Iridescent => {
             Color::hsl((base_hue + t * 140.0) % 360.0, 0.90, 0.48 + t * 0.24)
         }
-        _ => color_ramp.sample(t),
+        ramp => ramp.sample(t),
     }
-}
-
-#[inline]
-pub fn particle_color(pos: Vec2, vel: Vec2, base_hue: f32, state: &SimState) -> Color {
-    particle_color_with(
-        pos,
-        vel,
-        base_hue,
-        state.gradient_mode,
-        state.gradient_reversed,
-        state.color_ramp,
-    )
 }
 
 #[derive(Component)]
@@ -587,6 +577,71 @@ impl SpatialGrid {
     }
 }
 
+#[inline]
+fn density_samples(pos: Vec2, grid: &SpatialGrid) -> [(usize, f32); 4] {
+    // Interpolate between cell centers so colors don't jump at cell boundaries.
+    let origin = Vec2::new(grid.origin_x, grid.origin_y);
+    let last_center = Vec2::new((grid.cols - 1) as f32, (grid.rows - 1) as f32);
+    let coords = ((pos - origin) / grid.cell_size - Vec2::splat(0.5))
+        .clamp(Vec2::ZERO, last_center);
+    let x = (coords.x as usize).min(grid.cols - 2);
+    let y = (coords.y as usize).min(grid.rows - 2);
+    let tx = coords.x - x as f32;
+    let ty = coords.y - y as f32;
+    let cell = y * grid.cols + x;
+    [
+        (cell, (1.0 - tx) * (1.0 - ty)),
+        (cell + 1, tx * (1.0 - ty)),
+        (cell + grid.cols, (1.0 - tx) * ty),
+        (cell + grid.cols + 1, tx * ty),
+    ]
+}
+
+pub fn update_density_colors(
+    state: Res<SimState>,
+    grid: Res<SpatialGrid>,
+    changed_units: Query<(), Changed<Unit>>,
+    mut units: Query<(&Unit, &mut Sprite)>,
+    mut occupancy: Local<Vec<f32>>,
+    mut previous_settings: Local<Option<(usize, f32, ParticleColorRamp, bool)>>,
+) {
+    if state.water_mode || state.gradient_mode != ParticleGradientMode::Density {
+        *previous_settings = None;
+        return;
+    }
+
+    let settings = (
+        state.unit_count,
+        grid.cell_size,
+        state.color_ramp,
+        state.gradient_reversed,
+    );
+    if *previous_settings == Some(settings) && changed_units.is_empty() {
+        return;
+    }
+    *previous_settings = Some(settings);
+
+    occupancy.resize(grid.cols * grid.rows, 0.0);
+    occupancy.fill(0.0);
+    for (unit, _) in &units {
+        for (cell, weight) in density_samples(unit.pos, &grid) {
+            occupancy[cell] += weight;
+        }
+    }
+
+    // Roughly eight neighbors in a circle one cell wide in radius is 2.5 per cell area.
+    const FULL_DENSITY: f32 = 2.5;
+    for (unit, mut sprite) in &mut units {
+        let mut neighbors = 0.0;
+        for (cell, weight) in density_samples(unit.pos, &grid) {
+            // Exclude the particle's own contribution so isolated particles stay at the low end.
+            neighbors += (occupancy[cell] - weight) * weight;
+        }
+        let density = (neighbors / FULL_DENSITY).clamp(0.0, 1.0);
+        sprite.color = color_for_gradient(density, unit.base_hue, &state);
+    }
+}
+
 pub fn spawn_units(
     commands: &mut Commands,
     assets: &UnitAssets,
@@ -611,10 +666,10 @@ pub fn spawn_units(
         let vel = Vec2::new(angle.cos() * speed, angle.sin() * speed);
         let heat = state.next_f32();
 
-        let color = if state.water_mode {
-            Color::WHITE
-        } else {
+        let color = if state.uses_standard_particle_colors() {
             particle_color(pos, vel, base_hue, state)
+        } else {
+            Color::WHITE
         };
 
         batch.push((
@@ -675,10 +730,10 @@ pub fn spawn_units_at(
         let vel = Vec2::new(angle.cos() * speed, angle.sin() * speed);
         let heat = state.next_f32();
 
-        let color = if state.water_mode {
-            Color::WHITE
-        } else {
+        let color = if state.uses_standard_particle_colors() {
             particle_color(pos, vel, base_hue, state)
+        } else {
+            Color::WHITE
         };
 
         batch.push((
@@ -999,7 +1054,7 @@ pub fn step_simulation(
         }
     }
 
-    let water_mode = state.water_mode;
+    let update_colors = state.uses_standard_particle_colors();
     for ((mut unit, mut transform, mut sprite), (pos, vel, heat)) in query.iter_mut().zip(data) {
         unit.pos = pos;
         unit.vel = vel;
@@ -1007,8 +1062,62 @@ pub fn step_simulation(
         transform.translation.x = pos.x;
         transform.translation.y = pos.y;
 
-        if !water_mode {
+        if update_colors {
             sprite.color = particle_color(pos, vel, unit.base_hue, &state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn density_colors_follow_particle_edits_while_paused() {
+        let mut app = App::new();
+        app.insert_resource(SimState {
+            paused: true,
+            water_mode: false,
+            gradient_mode: ParticleGradientMode::Density,
+            color_ramp: ParticleColorRamp::Ocean,
+            unit_count: 2,
+            ..default()
+        })
+        .insert_resource(SpatialGrid::new(ARENA_HALF_W, ARENA_HALF_H, 12.0))
+        .add_systems(Update, update_density_colors);
+
+        let mut spawn = |pos| {
+            app.world_mut()
+                .spawn((
+                    Unit {
+                        pos,
+                        vel: Vec2::ZERO,
+                        base_hue: 0.0,
+                        heat: 0.0,
+                    },
+                    Sprite::default(),
+                ))
+                .id()
+        };
+        let first = spawn(Vec2::ZERO);
+        let second = spawn(Vec2::new(100.0, 0.0));
+
+        app.update();
+        let sparse = ParticleColorRamp::Ocean.sample(0.0);
+        let color = |app: &App| app.world().get::<Sprite>(first).unwrap().color;
+        assert_eq!(color(&app), sparse);
+
+        app.world_mut().get_mut::<Unit>(second).unwrap().pos = Vec2::new(8.0, 0.0);
+        app.update();
+        assert_ne!(color(&app), sparse);
+
+        app.world_mut().despawn(second);
+        app.world_mut().resource_mut::<SimState>().unit_count -= 1;
+        app.update();
+        assert_eq!(color(&app), sparse);
+
+        app.world_mut().resource_mut::<SimState>().gradient_reversed = true;
+        app.update();
+        assert_eq!(color(&app), ParticleColorRamp::Ocean.sample(1.0));
     }
 }
