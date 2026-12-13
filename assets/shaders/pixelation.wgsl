@@ -13,8 +13,16 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let block_size = max(settings.block_size, 1u);
     let block_start = pixel / block_size * block_size;
 
-    // Sample the center even when a block is cut short by the window edge.
+    // Average across the block to reduce abrupt color changes as edges move through it.
     let visible_extent = min(vec2<u32>(block_size), textureDimensions(scene) - block_start);
-    let sample_pixel = block_start + visible_extent / 2u;
-    return textureLoad(scene, vec2<i32>(sample_pixel), 0);
+    let sample_count = min(visible_extent, vec2<u32>(4u));
+    var color = vec4<f32>(0.0);
+    for (var y = 0u; y < sample_count.y; y++) {
+        for (var x = 0u; x < sample_count.x; x++) {
+            // Sample the center of each subdivision, including in partial blocks at the window edge.
+            let offset = (2u * vec2<u32>(x, y) + 1u) * visible_extent / (2u * sample_count);
+            color += textureLoad(scene, vec2<i32>(block_start + offset), 0);
+        }
+    }
+    return color / f32(sample_count.x * sample_count.y);
 }
