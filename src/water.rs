@@ -10,20 +10,27 @@ use bevy::{
     sprite_render::{AlphaMode2d, Material2d},
 };
 
-use crate::sim::{ARENA_HALF_H, ARENA_HALF_W, ContainerShape, SimState};
+use crate::sim::{ARENA_HALF_H, ARENA_HALF_W, ContainerShape, RenderMode, SimState};
 
 pub const RT_WIDTH: u32 = 1280;
 pub const RT_HEIGHT: u32 = 720;
 
 #[derive(Resource)]
 pub struct UnitAssets {
-    pub circle_texture: Handle<Image>,
-    pub blob_texture: Handle<Image>,
+    circle_texture: Handle<Image>,
+    blob_texture: Handle<Image>,
     pub water_material: Handle<WaterMaterial>,
     pub arena_meshes: [Handle<Mesh>; 4],
 }
 
 impl UnitAssets {
+    pub fn unit_render_assets(&self, mode: RenderMode) -> (Handle<Image>, RenderLayers) {
+        match mode {
+            RenderMode::Water => (self.blob_texture.clone(), RenderLayers::layer(1)),
+            RenderMode::Particles => (self.circle_texture.clone(), RenderLayers::layer(0)),
+        }
+    }
+
     pub fn arena_mesh(&self, shape: ContainerShape) -> Handle<Mesh> {
         let idx = match shape {
             ContainerShape::Rectangle => 0,
@@ -275,11 +282,13 @@ pub fn setup_scene(
         TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
     let rt_handle = images.add(rt_image);
 
+    let water = state.render_mode == RenderMode::Water;
     // Offscreen camera (Layer 1 -> renders blobs into rt_handle)
     commands.spawn((
         Camera2d,
         Camera {
             order: -1,
+            is_active: water,
             clear_color: ClearColorConfig::Custom(Color::NONE),
             ..default()
         },
@@ -317,6 +326,11 @@ pub fn setup_scene(
         Mesh2d(meshes.add(Rectangle::new(RT_WIDTH as f32, RT_HEIGHT as f32))),
         MeshMaterial2d(water_material.clone()),
         Transform::from_xyz(0.0, 0.0, 1.0),
+        if water {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        },
         RenderLayers::layer(0),
         WaterQuad,
     ));
@@ -340,9 +354,10 @@ pub fn update_water_time(
     assets: Res<UnitAssets>,
     mut water_materials: ResMut<Assets<WaterMaterial>>,
 ) {
-    if state.water_mode && !state.paused {
-        if let Some(mat) = water_materials.get_mut(&assets.water_material) {
-            mat.params.time = time.elapsed_secs();
-        }
+    if state.render_mode == RenderMode::Water
+        && !state.paused
+        && let Some(mat) = water_materials.get_mut(&assets.water_material)
+    {
+        mat.params.time = time.elapsed_secs();
     }
 }

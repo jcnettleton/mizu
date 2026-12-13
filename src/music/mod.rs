@@ -15,7 +15,7 @@ use crate::music::bridge::{
 use crate::music::engine::MusicEngine;
 use crate::music::sequencer::ProgressionType;
 use crate::music::theory::Mode;
-use crate::sim::{ContainerShape, MotionMode, SimState, Unit};
+use crate::sim::{ContainerShape, MotionMode, RenderMode, SimState, Unit};
 
 #[derive(Resource, Debug, Clone)]
 pub struct MusicSettings {
@@ -257,7 +257,11 @@ fn sync_sim_to_music(
         ContainerShape::Triangle => (0.66, 0.62),
     };
 
-    let water_bonus = if sim_state.water_mode { 0.06 } else { 0.0 };
+    let water_bonus = if sim_state.render_mode == RenderMode::Water {
+        0.06
+    } else {
+        0.0
+    };
     let grav_tempo = if sim_state.gravity_enabled {
         ((sim_state.gravity_strength - 100.0) / 1400.0).clamp(0.0, 1.0) * 8.0
     } else {

@@ -8,13 +8,16 @@ use bevy::{
 };
 use std::f32::consts::TAU;
 
+mod visuals;
+use visuals::RenderSettings;
+
 use crate::music::MusicSettings;
 use crate::pixelation::Pixelation;
 use crate::sim::{
     ARENA_HALF_H, ARENA_HALF_W, ContainerShape, CursorMode, DEFAULT_GRAVITY_STRENGTH,
     DEFAULT_UNIT_RADIUS, GravityDirection, MAX_GRAVITY_STRENGTH, MAX_SPAWN_AMOUNT, MAX_UNIT_RADIUS,
     MIN_GRAVITY_STRENGTH, MIN_SPAWN_AMOUNT, MIN_UNIT_RADIUS, MotionMode, ParticleColorRamp,
-    ParticleGradientMode, SimState, SpatialGrid, Unit, grid_cell_size, particle_color,
+    ParticleGradientMode, RenderMode, SimState, SpatialGrid, Unit, grid_cell_size, particle_color,
     spawn_units, spawn_units_at,
 };
 use crate::water::{
@@ -133,7 +136,6 @@ pub struct UiState {
     pub palette: WaterPalette,
     pub pixelation: Pixelation,
     pub pixelation_enabled: bool,
-    pub pixelation_menu_open: bool,
     pub shader_panel_open: bool,
     pub music_panel_open: bool,
     pub ui_hidden: bool,
@@ -149,9 +151,6 @@ pub struct HudText;
 
 #[derive(Component)]
 pub struct ShaderPanel;
-
-#[derive(Component)]
-pub struct PixelationMenu;
 
 #[derive(Component)]
 pub struct MusicPanel;
@@ -186,6 +185,7 @@ pub enum UiAction {
     ContainerPrev,
     ContainerNext,
     ToggleShaderPanel,
+    SelectRenderMode(RenderMode),
     ToggleMusicPanel,
     PalettePrev,
     PaletteNext,
@@ -202,11 +202,10 @@ pub enum UiAction {
     ToggleGradientReverse,
     RampPrev,
     RampNext,
-    TogglePixelationMenu,
     TogglePixelation,
     PixelSizeDown,
     PixelSizeUp,
-    ResetShader,
+    ResetVisuals,
     ToggleHideUi,
     ClosePauseMenu,
     WindowModePrev,
@@ -242,7 +241,6 @@ pub enum UiLabel {
     GravityDir,
     Motion,
     Container,
-    ShaderPanelBtn,
     MusicPanelBtn,
     Palette,
     Threshold,
@@ -366,7 +364,7 @@ fn spawn_stepper_row(
         });
 }
 
-pub fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>) {
+pub fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, state: Res<SimState>) {
     let libron: Handle<Font> = asset_server.load("fonts/Libron/Libron-Regular.ttf");
 
     // Top-left HUD card
@@ -465,7 +463,7 @@ pub fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>) {
                     "Visuals (Tab)",
                     libron.clone(),
                     UiAction::ToggleShaderPanel,
-                    Some(UiLabel::ShaderPanelBtn),
+                    None,
                     12.0,
                 );
 
@@ -488,284 +486,7 @@ pub fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>) {
                 );
             });
 
-            // Collapsible Water & Shader Control Panel (2 columns)
-            col.spawn((
-                Node {
-                    display: Display::None,
-                    width: Val::Px(548.0),
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(8.0)),
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(16.0),
-                    align_items: AlignItems::Start,
-                    ..default()
-                },
-                BorderColor::all(PANEL_BORDER),
-                BackgroundColor(PANEL_BG),
-                Interaction::None,
-                ShaderPanel,
-            ))
-            .with_children(|panel_row| {
-                panel_row
-                    .spawn(Node {
-                        width: Val::Px(254.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(10.0),
-                        ..default()
-                    })
-                    .with_children(|panel| {
-                        panel.spawn((
-                            Text::new("LIQUID"),
-                            TextFont {
-                                font: libron.clone(),
-                                font_size: 13.0,
-                                ..default()
-                            },
-                            TextColor(TEXT_MUTED),
-                        ));
-
-                spawn_stepper_row(
-                    panel,
-                    "Palette",
-                    "Ocean",
-                    libron.clone(),
-                    UiAction::PalettePrev,
-                    UiAction::PaletteNext,
-                    UiLabel::Palette,
-                    "<",
-                    ">",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Threshold",
-                    "0.15",
-                    libron.clone(),
-                    UiAction::ThresholdDown,
-                    UiAction::ThresholdUp,
-                    UiLabel::Threshold,
-                    "-",
-                    "+",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Foam Rim",
-                    "0.05",
-                    libron.clone(),
-                    UiAction::FoamDown,
-                    UiAction::FoamUp,
-                    UiLabel::Foam,
-                    "-",
-                    "+",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Shimmer",
-                    "1.00",
-                    libron.clone(),
-                    UiAction::ShimmerDown,
-                    UiAction::ShimmerUp,
-                    UiLabel::Shimmer,
-                    "-",
-                    "+",
-                );
-
-                panel.spawn((
-                    Text::new("PARTICLES"),
-                    TextFont {
-                        font: libron.clone(),
-                        font_size: 13.0,
-                        ..default()
-                    },
-                    TextColor(TEXT_MUTED),
-                    Node {
-                        margin: UiRect::top(Val::Px(4.0)),
-                        ..default()
-                    },
-                ));
-
-                spawn_stepper_row(
-                    panel,
-                    "Size",
-                    "4.0",
-                    libron.clone(),
-                    UiAction::SizeDown,
-                    UiAction::SizeUp,
-                    UiLabel::Size,
-                    "-",
-                    "+",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Gradient",
-                    "Speed",
-                    libron.clone(),
-                    UiAction::GradientPrev,
-                    UiAction::GradientNext,
-                    UiLabel::Gradient,
-                    "<",
-                    ">",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Colors",
-                    "Rainbow",
-                    libron.clone(),
-                    UiAction::RampPrev,
-                    UiAction::RampNext,
-                    UiLabel::Ramp,
-                    "<",
-                    ">",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Invert",
-                    "OFF",
-                    libron.clone(),
-                    UiAction::ToggleGradientReverse,
-                    UiAction::ToggleGradientReverse,
-                    UiLabel::GradientReverse,
-                    "<",
-                    ">",
-                );
-                    });
-
-                panel_row
-                    .spawn(Node {
-                        width: Val::Px(254.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(10.0),
-                        ..default()
-                    })
-                    .with_children(|panel| {
-                panel.spawn((
-                    Text::new("GRAVITY"),
-                    TextFont {
-                        font: libron.clone(),
-                        font_size: 13.0,
-                        ..default()
-                    },
-                    TextColor(TEXT_MUTED),
-                ));
-
-                spawn_stepper_row(
-                    panel,
-                    "Strength",
-                    "520",
-                    libron.clone(),
-                    UiAction::GravityStrengthDown,
-                    UiAction::GravityStrengthUp,
-                    UiLabel::GravityStrength,
-                    "-",
-                    "+",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Direction",
-                    "S",
-                    libron.clone(),
-                    UiAction::GravityDirPrev,
-                    UiAction::GravityDirNext,
-                    UiLabel::GravityDir,
-                    "<",
-                    ">",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Motion",
-                    "Fluid",
-                    libron.clone(),
-                    UiAction::MotionPrev,
-                    UiAction::MotionNext,
-                    UiLabel::Motion,
-                    "<",
-                    ">",
-                );
-
-                spawn_stepper_row(
-                    panel,
-                    "Shape",
-                    "Rectangle",
-                    libron.clone(),
-                    UiAction::ContainerPrev,
-                    UiAction::ContainerNext,
-                    UiLabel::Container,
-                    "<",
-                    ">",
-                );
-
-                panel
-                    .spawn(Node {
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::End,
-                        column_gap: Val::Px(8.0),
-                        margin: UiRect::top(Val::Px(2.0)),
-                        ..default()
-                    })
-                    .with_children(|footer| {
-                        spawn_pill_button(
-                            footer,
-                            "Pixelation",
-                            libron.clone(),
-                            UiAction::TogglePixelationMenu,
-                            None,
-                            8.0,
-                        );
-                        spawn_pill_button(
-                            footer,
-                            "Reset Defaults",
-                            libron.clone(),
-                            UiAction::ResetShader,
-                            None,
-                            8.0,
-                        );
-                    });
-
-                panel
-                    .spawn((
-                        Node {
-                            display: Display::None,
-                            padding: UiRect::all(Val::Px(8.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(8.0),
-                            ..default()
-                        },
-                        BorderColor::all(PANEL_BORDER),
-                        PixelationMenu,
-                    ))
-                    .with_children(|menu| {
-                        spawn_pill_button(
-                            menu,
-                            "Effect: OFF",
-                            libron.clone(),
-                            UiAction::TogglePixelation,
-                            Some(UiLabel::Pixelation),
-                            8.0,
-                        );
-                        spawn_stepper_row(
-                            menu,
-                            "Pixel Size",
-                            &format!("{} px", Pixelation::default().block_size),
-                            libron.clone(),
-                            UiAction::PixelSizeDown,
-                            UiAction::PixelSizeUp,
-                            UiLabel::PixelSize,
-                            "-",
-                            "+",
-                        );
-                    });
-                    });
-            });
+            visuals::spawn_panel(col, &libron, state.render_mode);
 
             // Collapsible Generative Music Panel (2 columns)
             col.spawn((
@@ -1326,12 +1047,11 @@ pub struct UiQueries<'w, 's> {
             Without<PauseMenuOverlay>,
         ),
     >,
-    pixelation_menu: Query<
+    render_settings: Query<
         'w,
         's,
-        &'static mut Node,
+        (&'static RenderSettings, &'static mut Node),
         (
-            With<PixelationMenu>,
             Without<ShaderPanel>,
             Without<MusicPanel>,
             Without<ZenHideable>,
@@ -1459,6 +1179,11 @@ pub fn handle_input(
     let mut music_panel_toggled = false;
     let mut hide_ui_toggled = keys.just_pressed(KeyCode::KeyH) && !ui_state.pause_menu_open;
     let mut pause_menu_toggled = keys.just_pressed(KeyCode::Escape);
+    let mut render_mode = if keys.just_pressed(KeyCode::KeyW) {
+        state.render_mode.next()
+    } else {
+        state.render_mode
+    };
     let mut shader_dirty = false;
     let mut size_dirty = false;
     let mut colors_dirty = false;
@@ -1468,7 +1193,7 @@ pub fn handle_input(
     let mut window_mode_dirty = false;
     let mut resolution_dirty = false;
 
-    for (interaction, action, mut bg, mut border) in &mut ui.buttons {
+    for (interaction, action, ..) in &ui.buttons {
         let clicked = *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
         if clicked {
             match action {
@@ -1523,6 +1248,7 @@ pub fn handle_input(
                     container_dirty = true;
                 }
                 UiAction::ToggleShaderPanel => panel_toggled = true,
+                UiAction::SelectRenderMode(mode) => render_mode = *mode,
                 UiAction::ToggleMusicPanel => music_panel_toggled = true,
                 UiAction::PalettePrev => {
                     ui_state.palette = ui_state.palette.prev();
@@ -1598,16 +1324,6 @@ pub fn handle_input(
                     state.color_ramp = state.color_ramp.next();
                     colors_dirty = true;
                 }
-                UiAction::TogglePixelationMenu => {
-                    ui_state.pixelation_menu_open = !ui_state.pixelation_menu_open;
-                    for mut node in &mut ui.pixelation_menu {
-                        node.display = if ui_state.pixelation_menu_open {
-                            Display::Flex
-                        } else {
-                            Display::None
-                        };
-                    }
-                }
                 UiAction::TogglePixelation => {
                     ui_state.pixelation_enabled = !ui_state.pixelation_enabled;
                 }
@@ -1619,7 +1335,7 @@ pub fn handle_input(
                     ui_state.pixelation.block_size =
                         (ui_state.pixelation.block_size + 1).min(MAX_PIXEL_SIZE);
                 }
-                UiAction::ResetShader => {
+                UiAction::ResetVisuals => {
                     ui_state.palette = WaterPalette::Ocean;
                     ui_state.pixelation_enabled = false;
                     ui_state.pixelation = Pixelation::default();
@@ -1741,39 +1457,6 @@ pub fn handle_input(
                 }
             }
         }
-
-        let is_active = matches!(
-            action,
-            UiAction::ToggleGravity if state.gravity_enabled
-        ) || matches!(
-            action,
-            UiAction::ToggleCursorMode if state.cursor_mode == CursorMode::Spawn
-        ) || matches!(
-            action,
-            UiAction::ToggleShaderPanel if ui_state.shader_panel_open
-        ) || matches!(
-            action,
-            UiAction::ToggleMusicPanel if ui_state.music_panel_open
-        ) || matches!(
-            action,
-            UiAction::TogglePixelation if ui_state.pixelation_enabled
-        ) || matches!(
-            action,
-            UiAction::TogglePixelationMenu if ui_state.pixelation_menu_open
-        );
-
-        *border = BorderColor::all(if *interaction == Interaction::Hovered {
-            BTN_HOVER_BORDER
-        } else {
-            BTN_BORDER
-        });
-        *bg = BackgroundColor(if is_active {
-            BTN_ACTIVE_BG
-        } else if *interaction == Interaction::Hovered {
-            BTN_HOVER_BG
-        } else {
-            BTN_BG
-        });
     }
 
     if panel_toggled {
@@ -1964,13 +1647,6 @@ pub fn handle_input(
                 UiLabel::Container => {
                     **text = state.container_shape.name().to_string();
                 }
-                UiLabel::ShaderPanelBtn => {
-                    **text = if ui_state.shader_panel_open {
-                        "Visuals (Tab) ▲".to_string()
-                    } else {
-                        "Visuals (Tab)".to_string()
-                    };
-                }
                 UiLabel::MusicPanelBtn => {
                     **text = if ui_state.music_panel_open {
                         "Music ▲".to_string()
@@ -1998,19 +1674,20 @@ pub fn handle_input(
                 }
                 UiLabel::GradientReverse => {
                     **text = if state.gradient_reversed {
-                        "ON".to_string()
+                        "Invert Gradient: ON"
                     } else {
-                        "OFF".to_string()
-                    };
+                        "Invert Gradient: OFF"
+                    }
+                    .to_string();
                 }
                 UiLabel::Ramp => {
                     **text = state.color_ramp.name().to_string();
                 }
                 UiLabel::Pixelation => {
                     **text = if ui_state.pixelation_enabled {
-                        "Effect: ON"
+                        "Pixelation: ON"
                     } else {
-                        "Effect: OFF"
+                        "Pixelation: OFF"
                     }
                     .to_string();
                 }
@@ -2067,9 +1744,17 @@ pub fn handle_input(
         state.paused = !state.paused;
     }
 
-    if keys.just_pressed(KeyCode::KeyW) {
-        state.water_mode = !state.water_mode;
-        let water = state.water_mode;
+    if render_mode != state.render_mode {
+        state.render_mode = render_mode;
+        let water = render_mode == RenderMode::Water;
+
+        for (settings, mut node) in &mut ui.render_settings {
+            node.display = if settings.0 == render_mode {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
 
         for mut vis in &mut ui.water_quad {
             *vis = if water {
@@ -2083,11 +1768,7 @@ pub fn handle_input(
         }
 
         let size = state.unit_sprite_size();
-        let (tex, layer) = if water {
-            (assets.blob_texture.clone(), RenderLayers::layer(1))
-        } else {
-            (assets.circle_texture.clone(), RenderLayers::layer(0))
-        };
+        let (tex, layer) = assets.unit_render_assets(render_mode);
 
         for (_, unit, _, mut sprite, mut layers) in &mut units {
             sprite.image = tex.clone();
@@ -2099,6 +1780,34 @@ pub fn handle_input(
             }
             *layers = layer.clone();
         }
+    }
+
+    for (interaction, action, mut bg, mut border) in &mut ui.buttons {
+        let selected_mode =
+            matches!(action, UiAction::SelectRenderMode(mode) if *mode == state.render_mode);
+        let is_active = match action {
+            UiAction::SelectRenderMode(_) => selected_mode,
+            UiAction::ToggleGravity => state.gravity_enabled,
+            UiAction::ToggleCursorMode => state.cursor_mode == CursorMode::Spawn,
+            UiAction::ToggleShaderPanel => ui_state.shader_panel_open,
+            UiAction::ToggleMusicPanel => ui_state.music_panel_open,
+            UiAction::TogglePixelation => ui_state.pixelation_enabled,
+            UiAction::ToggleGradientReverse => state.gradient_reversed,
+            _ => false,
+        };
+        let hovered = *interaction == Interaction::Hovered;
+        *border = BorderColor::all(if hovered || selected_mode {
+            BTN_HOVER_BORDER
+        } else {
+            BTN_BORDER
+        });
+        *bg = BackgroundColor(if is_active {
+            BTN_ACTIVE_BG
+        } else if hovered {
+            BTN_HOVER_BG
+        } else {
+            BTN_BG
+        });
     }
 
     if (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::ArrowUp)) && !state.low_fps {
@@ -2226,11 +1935,7 @@ pub fn update_hud(
         }
     }
 
-    let mode = if state.water_mode {
-        "LIQUID"
-    } else {
-        "PARTICLES"
-    };
+    let mode = state.render_mode.name();
     let status = if state.paused { "PAUSED" } else { "RUNNING" };
     for mut text in &mut q {
         **text = format!(

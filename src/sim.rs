@@ -1,4 +1,4 @@
-use bevy::{camera::visibility::RenderLayers, prelude::*, window::PrimaryWindow};
+use bevy::{prelude::*, window::PrimaryWindow};
 use std::f32::consts::TAU;
 
 use crate::water::{OffscreenCamera, UnitAssets};
@@ -394,10 +394,33 @@ impl ParticleColorRamp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RenderMode {
+    #[default]
+    Water,
+    Particles,
+}
+
+impl RenderMode {
+    pub const ALL: [Self; 2] = [Self::Water, Self::Particles];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Water => "Water",
+            Self::Particles => "Particles",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|&mode| mode == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Resource)]
 pub struct SimState {
     pub paused: bool,
-    pub water_mode: bool,
+    pub render_mode: RenderMode,
     pub gravity_enabled: bool,
     pub gravity_strength: f32,
     pub gravity_direction: GravityDirection,
@@ -419,7 +442,7 @@ impl Default for SimState {
     fn default() -> Self {
         Self {
             paused: false,
-            water_mode: true,
+            render_mode: RenderMode::default(),
             gravity_enabled: false,
             gravity_strength: DEFAULT_GRAVITY_STRENGTH,
             gravity_direction: GravityDirection::default(),
@@ -451,15 +474,16 @@ impl SimState {
 
     #[inline]
     pub fn unit_sprite_size(&self) -> Vec2 {
-        if self.water_mode {
-            Vec2::splat(self.unit_radius * 9.5)
-        } else {
-            Vec2::splat(self.unit_radius * 2.0)
-        }
+        let scale = match self.render_mode {
+            RenderMode::Water => 9.5,
+            RenderMode::Particles => 2.0,
+        };
+        Vec2::splat(self.unit_radius * scale)
     }
 
     pub fn uses_standard_particle_colors(&self) -> bool {
-        !self.water_mode && self.gradient_mode != ParticleGradientMode::Density
+        self.render_mode == RenderMode::Particles
+            && self.gradient_mode != ParticleGradientMode::Density
     }
 }
 
@@ -605,7 +629,9 @@ pub fn update_density_colors(
     mut occupancy: Local<Vec<f32>>,
     mut previous_settings: Local<Option<(usize, f32, ParticleColorRamp, bool)>>,
 ) {
-    if state.water_mode || state.gradient_mode != ParticleGradientMode::Density {
+    if state.render_mode != RenderMode::Particles
+        || state.gradient_mode != ParticleGradientMode::Density
+    {
         *previous_settings = None;
         return;
     }
@@ -649,11 +675,7 @@ pub fn spawn_units(
     count: usize,
 ) {
     let size = state.unit_sprite_size();
-    let (texture, layer) = if state.water_mode {
-        (assets.blob_texture.clone(), RenderLayers::layer(1))
-    } else {
-        (assets.circle_texture.clone(), RenderLayers::layer(0))
-    };
+    let (texture, layer) = assets.unit_render_assets(state.render_mode);
 
     let radius = state.unit_radius;
     let shape = state.container_shape;
@@ -703,11 +725,7 @@ pub fn spawn_units_at(
     spread: f32,
 ) {
     let size = state.unit_sprite_size();
-    let (texture, layer) = if state.water_mode {
-        (assets.blob_texture.clone(), RenderLayers::layer(1))
-    } else {
-        (assets.circle_texture.clone(), RenderLayers::layer(0))
-    };
+    let (texture, layer) = assets.unit_render_assets(state.render_mode);
 
     let radius = state.unit_radius;
     let shape = state.container_shape;
@@ -1077,7 +1095,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(SimState {
             paused: true,
-            water_mode: false,
+            render_mode: RenderMode::Particles,
             gradient_mode: ParticleGradientMode::Density,
             color_ramp: ParticleColorRamp::Ocean,
             unit_count: 2,
