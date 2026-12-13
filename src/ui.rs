@@ -9,6 +9,7 @@ use bevy::{
 use std::f32::consts::TAU;
 
 use crate::music::MusicSettings;
+use crate::pixelation::Pixelation;
 use crate::sim::{
     ARENA_HALF_H, ARENA_HALF_W, ContainerShape, CursorMode, DEFAULT_GRAVITY_STRENGTH,
     DEFAULT_UNIT_RADIUS, GravityDirection, MAX_GRAVITY_STRENGTH, MAX_SPAWN_AMOUNT, MAX_UNIT_RADIUS,
@@ -30,6 +31,8 @@ const BTN_BORDER: Color = Color::srgba(0.45, 0.72, 0.95, 0.55);
 const BTN_HOVER_BORDER: Color = Color::srgb(0.68, 0.90, 1.0);
 const TEXT_PRIMARY: Color = Color::srgb(0.92, 0.96, 1.0);
 const TEXT_MUTED: Color = Color::srgba(0.72, 0.82, 0.94, 0.88);
+const MIN_PIXEL_SIZE: u32 = 2;
+const MAX_PIXEL_SIZE: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowModeChoice {
@@ -128,6 +131,9 @@ impl ResolutionPreset {
 #[derive(Resource, Default)]
 pub struct UiState {
     pub palette: WaterPalette,
+    pub pixelation: Pixelation,
+    pub pixelation_enabled: bool,
+    pub pixelation_menu_open: bool,
     pub shader_panel_open: bool,
     pub music_panel_open: bool,
     pub ui_hidden: bool,
@@ -143,6 +149,9 @@ pub struct HudText;
 
 #[derive(Component)]
 pub struct ShaderPanel;
+
+#[derive(Component)]
+pub struct PixelationMenu;
 
 #[derive(Component)]
 pub struct MusicPanel;
@@ -193,6 +202,10 @@ pub enum UiAction {
     ToggleGradientReverse,
     RampPrev,
     RampNext,
+    TogglePixelationMenu,
+    TogglePixelation,
+    PixelSizeDown,
+    PixelSizeUp,
     ResetShader,
     ToggleHideUi,
     ClosePauseMenu,
@@ -239,6 +252,8 @@ pub enum UiLabel {
     Gradient,
     GradientReverse,
     Ramp,
+    Pixelation,
+    PixelSize,
     WindowMode,
     Resolution,
     MusicMute,
@@ -691,17 +706,62 @@ pub fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>) {
                     .spawn(Node {
                         width: Val::Percent(100.0),
                         justify_content: JustifyContent::End,
+                        column_gap: Val::Px(8.0),
                         margin: UiRect::top(Val::Px(2.0)),
                         ..default()
                     })
                     .with_children(|footer| {
                         spawn_pill_button(
                             footer,
+                            "Pixelation",
+                            libron.clone(),
+                            UiAction::TogglePixelationMenu,
+                            None,
+                            8.0,
+                        );
+                        spawn_pill_button(
+                            footer,
                             "Reset Defaults",
                             libron.clone(),
                             UiAction::ResetShader,
                             None,
-                            12.0,
+                            8.0,
+                        );
+                    });
+
+                panel
+                    .spawn((
+                        Node {
+                            display: Display::None,
+                            padding: UiRect::all(Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(8.0),
+                            ..default()
+                        },
+                        BorderColor::all(PANEL_BORDER),
+                        PixelationMenu,
+                    ))
+                    .with_children(|menu| {
+                        spawn_pill_button(
+                            menu,
+                            "Effect: OFF",
+                            libron.clone(),
+                            UiAction::TogglePixelation,
+                            Some(UiLabel::Pixelation),
+                            8.0,
+                        );
+                        spawn_stepper_row(
+                            menu,
+                            "Pixel Size",
+                            &format!("{} px", Pixelation::default().block_size),
+                            libron.clone(),
+                            UiAction::PixelSizeDown,
+                            UiAction::PixelSizeUp,
+                            UiLabel::PixelSize,
+                            "-",
+                            "+",
                         );
                     });
                     });
@@ -1266,6 +1326,18 @@ pub struct UiQueries<'w, 's> {
             Without<PauseMenuOverlay>,
         ),
     >,
+    pixelation_menu: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<PixelationMenu>,
+            Without<ShaderPanel>,
+            Without<MusicPanel>,
+            Without<ZenHideable>,
+            Without<PauseMenuOverlay>,
+        ),
+    >,
     music_panel: Query<
         'w,
         's,
@@ -1300,7 +1372,12 @@ pub struct UiQueries<'w, 's> {
         ),
     >,
     windows: Query<'w, 's, &'static mut Window, With<PrimaryWindow>>,
-    camera_q: Query<'w, 's, (&'static Camera, &'static GlobalTransform), Without<OffscreenCamera>>,
+    camera_q: Query<
+        'w,
+        's,
+        (Entity, &'static Camera, &'static GlobalTransform),
+        Without<OffscreenCamera>,
+    >,
     panel_interactions: Query<'w, 's, &'static Interaction, Without<UiAction>>,
     buttons: Query<
         'w,
@@ -1336,6 +1413,8 @@ pub fn handle_input(
     mut ui: UiQueries,
 ) {
     let mut music_dirty = music.is_changed();
+    let (pixelation_was_enabled, previous_pixelation) =
+        (ui_state.pixelation_enabled, ui_state.pixelation);
     let mut force_delta: f32 = 0.0;
     let mut amount_delta: isize = 0;
     let is_spawn_mode = state.cursor_mode == CursorMode::Spawn;
@@ -1519,8 +1598,31 @@ pub fn handle_input(
                     state.color_ramp = state.color_ramp.next();
                     colors_dirty = true;
                 }
+                UiAction::TogglePixelationMenu => {
+                    ui_state.pixelation_menu_open = !ui_state.pixelation_menu_open;
+                    for mut node in &mut ui.pixelation_menu {
+                        node.display = if ui_state.pixelation_menu_open {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        };
+                    }
+                }
+                UiAction::TogglePixelation => {
+                    ui_state.pixelation_enabled = !ui_state.pixelation_enabled;
+                }
+                UiAction::PixelSizeDown => {
+                    ui_state.pixelation.block_size =
+                        (ui_state.pixelation.block_size - 1).max(MIN_PIXEL_SIZE);
+                }
+                UiAction::PixelSizeUp => {
+                    ui_state.pixelation.block_size =
+                        (ui_state.pixelation.block_size + 1).min(MAX_PIXEL_SIZE);
+                }
                 UiAction::ResetShader => {
                     ui_state.palette = WaterPalette::Ocean;
+                    ui_state.pixelation_enabled = false;
+                    ui_state.pixelation = Pixelation::default();
                     if let Some(mat) = water_materials.get_mut(&assets.water_material) {
                         let current_time = mat.params.time;
                         mat.params = WaterParams {
@@ -1652,6 +1754,12 @@ pub fn handle_input(
         ) || matches!(
             action,
             UiAction::ToggleMusicPanel if ui_state.music_panel_open
+        ) || matches!(
+            action,
+            UiAction::TogglePixelation if ui_state.pixelation_enabled
+        ) || matches!(
+            action,
+            UiAction::TogglePixelationMenu if ui_state.pixelation_menu_open
         );
 
         *border = BorderColor::all(if *interaction == Interaction::Hovered {
@@ -1754,6 +1862,17 @@ pub fn handle_input(
         }
     }
 
+    let pixelation_changed = pixelation_was_enabled != ui_state.pixelation_enabled
+        || previous_pixelation != ui_state.pixelation;
+    if pixelation_changed && let Ok((camera, ..)) = ui.camera_q.single() {
+        let mut camera = commands.entity(camera);
+        if ui_state.pixelation_enabled {
+            camera.insert(ui_state.pixelation);
+        } else if pixelation_was_enabled {
+            camera.remove::<Pixelation>();
+        }
+    }
+
     if force_delta != 0.0 {
         state.force_strength = (state.force_strength + force_delta).clamp(300.0, 4500.0);
     }
@@ -1801,6 +1920,7 @@ pub fn handle_input(
         || motion_dirty
         || container_dirty
         || shader_dirty
+        || pixelation_changed
         || size_dirty
         || colors_dirty
         || panel_toggled
@@ -1885,6 +2005,17 @@ pub fn handle_input(
                 }
                 UiLabel::Ramp => {
                     **text = state.color_ramp.name().to_string();
+                }
+                UiLabel::Pixelation => {
+                    **text = if ui_state.pixelation_enabled {
+                        "Effect: ON"
+                    } else {
+                        "Effect: OFF"
+                    }
+                    .to_string();
+                }
+                UiLabel::PixelSize => {
+                    **text = format!("{} px", ui_state.pixelation.block_size);
                 }
                 UiLabel::WindowMode => {
                     **text = ui_state.window_mode.name().to_string();
@@ -2004,7 +2135,7 @@ pub fn handle_input(
                     ui.camera_q
                         .single()
                         .ok()
-                        .and_then(|(cam, cam_tf)| cam.viewport_to_world_2d(cam_tf, cursor_pos).ok())
+                        .and_then(|(_, cam, cam_tf)| cam.viewport_to_world_2d(cam_tf, cursor_pos).ok())
                 })
         {
             if mouse.pressed(MouseButton::Left) && !state.low_fps {

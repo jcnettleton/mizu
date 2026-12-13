@@ -1,15 +1,18 @@
 mod music;
+mod pixelation;
 mod sim;
 mod ui;
 mod water;
 
 use bevy::{
+    core_pipeline::fullscreen_material::FullscreenMaterialPlugin,
     diagnostic::FrameTimeDiagnosticsPlugin,
     prelude::*,
     sprite_render::Material2dPlugin,
 };
 
 use music::MusicPlugin;
+use pixelation::Pixelation;
 use sim::{
     ARENA_HALF_H, ARENA_HALF_W, DEFAULT_UNIT_RADIUS, SimState, SpatialGrid, grid_cell_size,
     step_simulation,
@@ -29,6 +32,7 @@ fn main() -> AppExit {
             }),
             FrameTimeDiagnosticsPlugin::default(),
             Material2dPlugin::<WaterMaterial>::default(),
+            FullscreenMaterialPlugin::<Pixelation>::default(),
             MusicPlugin,
         ))
         .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.09)))
